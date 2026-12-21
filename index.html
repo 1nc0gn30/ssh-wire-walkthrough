@@ -1,0 +1,2635 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>#059 SSH Packet Microscope — Curve25519 KEX, Agent Forwarding Risks &amp; ProxyJump</title>
+  <meta name="description" content="Interactive step-by-step SSH wire microscope visualizing Curve25519 KEX, host-key pinning, why ssh -A agent forwarding lets untrusted hosts impersonate your key, and how ProxyJump fixes it.">
+  <meta name="author" content="Neal Frazier Tech (@1nc0gn30)">
+  <meta name="robots" content="index, follow">
+  <link rel="canonical" href="https://1nc0gn30.github.io/ssh-wire-walkthrough/">
+
+  <!-- OpenGraph / Twitter -->
+  <meta property="og:title" content="#059 SSH Packet Microscope — Curve25519 KEX &amp; Agent Forwarding Lab">
+  <meta property="og:description" content="Step through real SSH packet bytes: see Curve25519 key exchange, known_hosts pinning, why ssh -A agent forwarding enables key impersonation on untrusted bastions, and how ProxyJump keeps secrets end-to-end.">
+  <meta property="og:url" content="https://1nc0gn30.github.io/ssh-wire-walkthrough/">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="https://1nc0gn30.github.io/ssh-wire-walkthrough/og-preview.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@1nc0gn30">
+  <meta name="twitter:creator" content="@1nc0gn30">
+  <meta name="twitter:title" content="#059 SSH Packet Microscope">
+  <meta name="twitter:description" content="Interactive SVG sequence &amp; hex-dump microscope for Curve25519 KEX, host-key pinning, ssh -A hijack risk, and ProxyJump.">
+  <meta name="twitter:image" content="https://1nc0gn30.github.io/ssh-wire-walkthrough/og-preview.png">
+
+  <!-- Schema.org JSON-LD @graph -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebApplication",
+        "name": "SSH Packet Microscope (#059)",
+        "url": "https://1nc0gn30.github.io/ssh-wire-walkthrough/",
+        "applicationCategory": "SecurityApplication",
+        "operatingSystem": "Any (Web Browser)",
+        "description": "Step-by-step client-side SVG sequence and hex-dump microscope demonstrating Curve25519 KEX, host-key pinning, SSH agent forwarding impersonation risks, and ProxyJump remediation.",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        },
+        "creator": {
+          "@type": "Person",
+          "name": "Neal Frazier",
+          "alternateName": "1nc0gn30",
+          "url": "https://www.nealfrazier.tech/autopilot-100"
+        },
+        "publisher": {
+          "@type": "Organization",
+          "name": "Neal Frazier Tech • NullAI Platform",
+          "url": "https://nullai.tech"
+        }
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Can an attacker steal my private key when I use SSH agent forwarding (ssh -A)?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "No—your private key never leaves your local ssh-agent. However, anyone with root access on the bastion host can connect to your forwarded Unix domain socket ($SSH_AUTH_SOCK) and send SSH_AGENTC_SIGN_REQUEST messages to impersonate your identity on any other server that trusts your public key while your session is open."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How does ProxyJump (ssh -J) eliminate agent forwarding risk?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "ProxyJump instructs the bastion to open a raw direct-tcpip TCP forward to the internal host while your laptop runs a second, nested end-to-end encrypted SSH handshake directly with the internal server. No agent socket is exposed on the bastion, and the bastion sees only opaque ciphertext."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Does SSH Packet Microscope send any keys or configs to a server?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "No. Every simulation step, RFC 7748 Curve25519 scalar multiplication, SHA-256 fingerprint check, and OpenSSH config lint runs 100% locally in your browser with zero backend dependencies."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+
+  <!-- Distinctive Typography -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&family=Syne:wght@600;700;800&display=swap" rel="stylesheet">
+
+  <style>
+    :root {
+      --bg: #070a0e;
+      --bg-elev: #0c1118;
+      --bg-panel: #101620;
+      --bg-inset: #090d13;
+      --line: #1d2734;
+      --line-strong: #2d3b4e;
+      --text: #e7eef7;
+      --text-muted: #8fa1b7;
+      --text-dim: #5d7087;
+      --mint: #34f5b5;
+      --mint-dim: rgba(52, 245, 181, 0.14);
+      --cyan: #38bdf8;
+      --cyan-dim: rgba(56, 189, 248, 0.14);
+      --danger: #ff6b4a;
+      --danger-dim: rgba(255, 107, 74, 0.16);
+      --amber: #f5b942;
+      --amber-dim: rgba(245, 185, 66, 0.14);
+      --emerald: #22c55e;
+      --emerald-dim: rgba(34, 197, 94, 0.14);
+      --radius: 10px;
+      --radius-sm: 6px;
+      --font-display: 'Syne', sans-serif;
+      --font-sans: 'Space Grotesk', system-ui, -apple-system, sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+      --shadow-card: 0 18px 40px -24px rgba(0, 0, 0, 0.85);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      background-color: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        radial-gradient(900px 420px at 14% -5%, rgba(56, 189, 248, 0.08), transparent 60%),
+        radial-gradient(760px 380px at 88% 0%, rgba(52, 245, 181, 0.07), transparent 60%),
+        repeating-linear-gradient(
+          0deg,
+          rgba(255, 255, 255, 0.012) 0px,
+          rgba(255, 255, 255, 0.012) 1px,
+          transparent 1px,
+          transparent 4px
+        ),
+        var(--bg);
+      overflow-x: hidden;
+    }
+
+    a {
+      color: var(--cyan);
+      text-decoration: none;
+    }
+    a:hover {
+      text-decoration: underline;
+    }
+
+    button, select, input, textarea {
+      font-family: inherit;
+      color: inherit;
+    }
+
+    button {
+      cursor: pointer;
+    }
+
+    /* Focus rings */
+    :focus-visible {
+      outline: 2px solid var(--mint);
+      outline-offset: 2px;
+    }
+
+    .container {
+      width: 100%;
+      max-width: 1380px;
+      margin: 0 auto;
+      padding: 0 20px;
+    }
+
+    /* Top Bar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: rgba(7, 10, 14, 0.86);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--line);
+    }
+
+    .topbar-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      min-height: 60px;
+      padding: 8px 0;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      text-decoration: none;
+      color: var(--text);
+    }
+    .brand:hover {
+      text-decoration: none;
+    }
+
+    .brand-mark {
+      width: 34px;
+      height: 34px;
+      flex-shrink: 0;
+    }
+
+    .brand-text {
+      display: flex;
+      flex-direction: column;
+      line-height: 1.05;
+    }
+
+    .brand-title {
+      font-family: var(--font-display);
+      font-weight: 700;
+      font-size: 1rem;
+      letter-spacing: -0.02em;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .badge-num {
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      font-weight: 600;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: var(--mint-dim);
+      color: var(--mint);
+      border: 1px solid rgba(52, 245, 181, 0.3);
+    }
+
+    .brand-sub {
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      color: var(--text-dim);
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      margin-top: 2px;
+    }
+
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .nav-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 44px;
+      padding: 0 14px;
+      border-radius: 8px;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      font-weight: 600;
+      border: 1px solid var(--line-strong);
+      background: var(--bg-panel);
+      color: var(--text);
+      transition: border-color 0.15s, background 0.15s, transform 0.12s;
+      white-space: nowrap;
+    }
+    .nav-pill:hover {
+      border-color: var(--mint);
+      background: rgba(52, 245, 181, 0.07);
+      text-decoration: none;
+    }
+    .nav-pill.coffee {
+      border-color: rgba(245, 185, 66, 0.42);
+      background: var(--amber-dim);
+      color: #ffd77d;
+    }
+    .nav-pill.coffee:hover {
+      border-color: var(--amber);
+      background: rgba(245, 185, 66, 0.22);
+    }
+
+    /* Hero */
+    .hero {
+      padding: 28px 0 20px;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .hero-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+      gap: 24px;
+      align-items: end;
+    }
+
+    .eyebrow {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      letter-spacing: 0.11em;
+      text-transform: uppercase;
+      color: var(--cyan);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .eyebrow-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--mint);
+      box-shadow: 0 0 10px var(--mint);
+    }
+
+    h1 {
+      font-family: var(--font-display);
+      font-size: clamp(1.9rem, 3.6vw, 2.85rem);
+      line-height: 1.04;
+      letter-spacing: -0.03em;
+      margin: 0 0 12px;
+      max-width: 19ch;
+    }
+    h1 code {
+      font-family: var(--font-mono);
+      font-size: 0.84em;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--danger);
+      background: var(--danger-dim);
+      border: 1px solid rgba(255, 107, 74, 0.35);
+      border-radius: 8px;
+      padding: 0 0.24em;
+      white-space: nowrap;
+    }
+
+    .hero-pitch {
+      margin: 0;
+      color: var(--text-muted);
+      font-size: 1rem;
+      line-height: 1.55;
+      max-width: 60ch;
+    }
+    .hero-pitch code {
+      font-family: var(--font-mono);
+      font-size: 0.88em;
+      color: var(--danger);
+      background: var(--danger-dim);
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+    .hero-pitch code.safe {
+      color: var(--mint);
+      background: var(--mint-dim);
+    }
+
+    /* Telemetry HUD */
+    .telemetry-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .tele-card {
+      background: var(--bg-elev);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+    }
+    .tele-label {
+      font-family: var(--font-mono);
+      font-size: 0.66rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-dim);
+      margin-bottom: 4px;
+    }
+    .tele-value {
+      font-family: var(--font-mono);
+      font-size: 0.82rem;
+      font-weight: 600;
+      color: var(--text);
+      overflow-wrap: anywhere;
+    }
+    .tele-value.ok { color: var(--mint); }
+    .tele-value.warn { color: var(--amber); }
+    .tele-value.danger { color: var(--danger); }
+    .tele-value.cyan { color: var(--cyan); }
+
+    /* Scenario Tabs & Controls Bar */
+    .controls-strip {
+      margin-top: 20px;
+      background: var(--bg-elev);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      box-shadow: var(--shadow-card);
+    }
+
+    .scenario-tabs {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .scenario-tab {
+      min-height: 52px;
+      padding: 8px 12px;
+      text-align: left;
+      background: var(--bg-inset);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      transition: border-color 0.15s, background 0.15s;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 2px;
+    }
+    .scenario-tab:hover {
+      border-color: var(--line-strong);
+      background: var(--bg-panel);
+    }
+    .scenario-tab.active {
+      border-color: var(--cyan);
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.12), rgba(16, 22, 32, 0.96));
+    }
+    .scenario-tab.active.risk {
+      border-color: var(--danger);
+      background: linear-gradient(135deg, rgba(255, 107, 74, 0.14), rgba(16, 22, 32, 0.96));
+    }
+    .scenario-tab.active.safe {
+      border-color: var(--mint);
+      background: linear-gradient(135deg, rgba(52, 245, 181, 0.12), rgba(16, 22, 32, 0.96));
+    }
+
+    .tab-title {
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .tab-tag {
+      font-size: 0.62rem;
+      padding: 1px 5px;
+      border-radius: 3px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      font-weight: 600;
+      flex-shrink: 0;
+    }
+    .tab-tag.kex { background: var(--cyan-dim); color: var(--cyan); }
+    .tab-tag.risk { background: var(--danger-dim); color: var(--danger); }
+    .tab-tag.safe { background: var(--mint-dim); color: var(--mint); }
+    .tab-tag.cert { background: var(--amber-dim); color: var(--amber); }
+
+    .tab-sub {
+      font-size: 0.72rem;
+      color: var(--text-muted);
+      line-height: 1.25;
+    }
+
+    .playback-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding-top: 8px;
+      border-top: 1px solid var(--line);
+    }
+
+    .btn-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .btn {
+      min-height: 44px;
+      padding: 0 14px;
+      border-radius: 8px;
+      border: 1px solid var(--line-strong);
+      background: var(--bg-panel);
+      color: var(--text);
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: background 0.15s, border-color 0.15s, transform 0.1s;
+    }
+    .btn:hover:not(:disabled) {
+      border-color: var(--cyan);
+      background: #151e2c;
+    }
+    .btn:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+    .btn.primary {
+      background: var(--mint);
+      color: #05110d;
+      border-color: var(--mint);
+    }
+    .btn.primary:hover:not(:disabled) {
+      background: #5bf9c6;
+      border-color: #5bf9c6;
+    }
+    .btn.toggle-active {
+      border-color: var(--danger);
+      background: var(--danger-dim);
+      color: #ff9c86;
+    }
+    .btn.toggle-safe {
+      border-color: var(--cyan);
+      background: var(--cyan-dim);
+      color: #7dd3fc;
+    }
+
+    .step-progress {
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .speed-select {
+      min-height: 44px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 1px solid var(--line-strong);
+      background: var(--bg-panel);
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+    }
+
+    /* Main Microscope Split */
+    .microscope-grid {
+      margin-top: 16px;
+      display: grid;
+      grid-template-columns: minmax(0, 1.32fr) minmax(0, 0.98fr);
+      gap: 16px;
+      align-items: start;
+    }
+
+    .panel {
+      background: var(--bg-elev);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      overflow: hidden;
+      box-shadow: var(--shadow-card);
+    }
+
+    .panel-head {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--line);
+      background: rgba(16, 22, 32, 0.7);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .panel-title {
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .panel-badge {
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--line-strong);
+      color: var(--text-muted);
+      background: var(--bg-inset);
+    }
+    .panel-badge.danger {
+      border-color: rgba(255, 107, 74, 0.45);
+      color: var(--danger);
+      background: var(--danger-dim);
+    }
+    .panel-badge.ok {
+      border-color: rgba(52, 245, 181, 0.45);
+      color: var(--mint);
+      background: var(--mint-dim);
+    }
+    .panel-badge.cyan {
+      border-color: rgba(56, 189, 248, 0.45);
+      color: var(--cyan);
+      background: var(--cyan-dim);
+    }
+
+    /* SVG Sequence Stage */
+    .svg-stage {
+      background:
+        linear-gradient(180deg, rgba(16, 22, 32, 0.55), rgba(7, 10, 14, 0.96)),
+        repeating-linear-gradient(90deg, rgba(255,255,255,0.018) 0 1px, transparent 1px 40px);
+      padding: 8px 8px 4px;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    #sequenceSvg {
+      display: block;
+      width: 100%;
+      height: auto;
+      min-width: 320px;
+    }
+
+    .svg-step-row {
+      cursor: pointer;
+    }
+    .svg-step-row:hover .step-bg {
+      fill: rgba(56, 189, 248, 0.08);
+    }
+
+    .step-caption {
+      padding: 14px 16px;
+      border-top: 1px solid var(--line);
+      background: var(--bg-inset);
+    }
+    .step-caption-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 6px;
+      flex-wrap: wrap;
+    }
+    .step-caption-title {
+      font-family: var(--font-display);
+      font-size: 1.08rem;
+      font-weight: 700;
+      margin: 0;
+    }
+    .step-caption-body {
+      margin: 0;
+      font-size: 0.88rem;
+      line-height: 1.55;
+      color: var(--text-muted);
+    }
+
+    /* Packet Microscope Inspector */
+    .inspector-body {
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .meta-strip {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .meta-box {
+      background: var(--bg-inset);
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 8px 10px;
+    }
+    .meta-k {
+      font-family: var(--font-mono);
+      font-size: 0.64rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-dim);
+      margin-bottom: 2px;
+    }
+    .meta-v {
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--text);
+      overflow-wrap: anywhere;
+    }
+
+    .subhead {
+      font-family: var(--font-mono);
+      font-size: 0.69rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-dim);
+      margin: 0 0 6px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .fields-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .field-btn {
+      width: 100%;
+      min-height: 44px;
+      padding: 8px 10px;
+      border-radius: 6px;
+      background: var(--bg-inset);
+      border: 1px solid var(--line);
+      text-align: left;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 4px 10px;
+      align-items: center;
+      transition: border-color 0.12s, background 0.12s;
+    }
+    .field-btn:hover {
+      border-color: var(--line-strong);
+      background: var(--bg-panel);
+    }
+    .field-btn.active {
+      border-color: var(--cyan);
+      background: var(--cyan-dim);
+    }
+    .field-btn.danger.active {
+      border-color: var(--danger);
+      background: var(--danger-dim);
+    }
+
+    .field-name {
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .field-range {
+      font-family: var(--font-mono);
+      font-size: 0.66rem;
+      color: var(--text-dim);
+      background: rgba(255,255,255,0.04);
+      padding: 2px 6px;
+      border-radius: 4px;
+    }
+    .field-desc {
+      grid-column: 1 / -1;
+      font-size: 0.74rem;
+      color: var(--text-muted);
+      line-height: 1.35;
+    }
+
+    /* Hex Dump */
+    .hex-box {
+      background: #05070a;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-family: var(--font-mono);
+      font-size: 0.71rem;
+      line-height: 1.65;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+    .hex-line {
+      display: flex;
+      gap: 10px;
+      white-space: pre;
+    }
+    .hex-off {
+      color: var(--text-dim);
+      user-select: none;
+      min-width: 36px;
+    }
+    .hex-bytes {
+      display: inline-flex;
+      gap: 4px;
+      min-width: 196px;
+    }
+    .hex-b {
+      padding: 0 2px;
+      border-radius: 3px;
+      color: #a9bdd6;
+      cursor: pointer;
+      transition: background 0.1s, color 0.1s;
+    }
+    .hex-b.hl {
+      background: rgba(56, 189, 248, 0.28);
+      color: #fff;
+      font-weight: 700;
+    }
+    .hex-b.hl-danger {
+      background: rgba(255, 107, 74, 0.34);
+      color: #fff;
+      font-weight: 700;
+    }
+    .hex-ascii {
+      color: var(--text-dim);
+      border-left: 1px solid var(--line);
+      padding-left: 8px;
+    }
+    .hex-a.hl {
+      color: var(--mint);
+      font-weight: 700;
+    }
+
+    .security-callout {
+      border-radius: 8px;
+      padding: 11px 12px;
+      border: 1px solid var(--line-strong);
+      background: var(--bg-inset);
+      font-size: 0.82rem;
+      line-height: 1.5;
+      color: var(--text-muted);
+    }
+    .security-callout.danger {
+      border-color: rgba(255, 107, 74, 0.45);
+      background: rgba(255, 107, 74, 0.08);
+      color: #ffd3c8;
+    }
+    .security-callout.ok {
+      border-color: rgba(52, 245, 181, 0.38);
+      background: rgba(52, 245, 181, 0.07);
+      color: #c9fced;
+    }
+    .security-callout strong {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      display: block;
+      margin-bottom: 4px;
+      color: inherit;
+    }
+
+    .digest-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .digest-out {
+      font-family: var(--font-mono);
+      font-size: 0.69rem;
+      color: var(--mint);
+      background: #05070a;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 6px 9px;
+      overflow-wrap: anywhere;
+      flex: 1 1 200px;
+    }
+
+    /* Interactive Lab Section */
+    .section-head {
+      margin: 34px 0 14px;
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .section-head h2 {
+      font-family: var(--font-display);
+      font-size: clamp(1.3rem, 2.4vw, 1.65rem);
+      margin: 0;
+      letter-spacing: -0.02em;
+    }
+    .section-head p {
+      margin: 0;
+      font-size: 0.88rem;
+      color: var(--text-muted);
+    }
+
+    .labs-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    .lab-body {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .lab-desc {
+      margin: 0;
+      font-size: 0.84rem;
+      color: var(--text-muted);
+      line-height: 1.5;
+    }
+
+    .kv-block {
+      background: #05070a;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      line-height: 1.45;
+      overflow-wrap: anywhere;
+    }
+    .kv-label {
+      color: var(--text-dim);
+      font-size: 0.63rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      display: block;
+      margin-bottom: 2px;
+    }
+    .kv-val {
+      color: var(--cyan);
+    }
+    .kv-val.mint { color: var(--mint); }
+    .kv-val.danger { color: var(--danger); }
+
+    textarea, input[type="text"] {
+      width: 100%;
+      background: #05070a;
+      border: 1px solid var(--line-strong);
+      border-radius: 6px;
+      padding: 10px;
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      line-height: 1.5;
+      color: var(--text);
+      resize: vertical;
+    }
+    textarea:focus, input[type="text"]:focus {
+      outline: none;
+      border-color: var(--cyan);
+    }
+
+    .lint-results {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .lint-item {
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-size: 0.77rem;
+      line-height: 1.4;
+      border: 1px solid var(--line);
+      background: var(--bg-inset);
+    }
+    .lint-item.crit {
+      border-color: rgba(255, 107, 74, 0.45);
+      background: var(--danger-dim);
+      color: #ffd3c8;
+    }
+    .lint-item.warn {
+      border-color: rgba(245, 185, 66, 0.4);
+      background: var(--amber-dim);
+      color: #ffe8b0;
+    }
+    .lint-item.pass {
+      border-color: rgba(52, 245, 181, 0.38);
+      background: var(--mint-dim);
+      color: #c9fced;
+    }
+
+    .preset-row {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .chip-btn {
+      min-height: 36px;
+      padding: 4px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--line-strong);
+      background: var(--bg-panel);
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      color: var(--text-muted);
+    }
+    .chip-btn:hover {
+      border-color: var(--cyan);
+      color: var(--text);
+    }
+
+    /* FAQ */
+    .faq-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+      margin-top: 10px;
+    }
+    .faq-card {
+      background: var(--bg-elev);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 16px;
+    }
+    .faq-card h3 {
+      font-family: var(--font-sans);
+      font-size: 0.94rem;
+      margin: 0 0 8px;
+      color: var(--text);
+      line-height: 1.35;
+    }
+    .faq-card p {
+      margin: 0;
+      font-size: 0.83rem;
+      line-height: 1.55;
+      color: var(--text-muted);
+    }
+
+    /* Footer */
+    footer {
+      margin-top: 42px;
+      border-top: 1px solid var(--line);
+      background: rgba(7, 10, 14, 0.94);
+      padding: 24px 0 32px;
+    }
+    .footer-inner {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 18px;
+      flex-wrap: wrap;
+    }
+    .footer-brand {
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      color: var(--text);
+      margin-bottom: 6px;
+    }
+    .footer-sub {
+      font-size: 0.78rem;
+      color: var(--text-dim);
+      margin: 0;
+      line-height: 1.5;
+    }
+    .footer-links {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .sol-row {
+      margin-top: 12px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      color: var(--text-dim);
+    }
+    .sol-addr {
+      background: var(--bg-panel);
+      border: 1px solid var(--line);
+      padding: 4px 8px;
+      border-radius: 5px;
+      color: var(--text-muted);
+      overflow-wrap: anywhere;
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      z-index: 90;
+      background: var(--bg-panel);
+      border: 1px solid var(--mint);
+      color: var(--mint);
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      padding: 10px 14px;
+      border-radius: 8px;
+      box-shadow: 0 12px 28px rgba(0,0,0,0.65);
+      opacity: 0;
+      transform: translateY(8px);
+      pointer-events: none;
+      transition: opacity 0.2s, transform 0.2s;
+    }
+    .toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    /* Responsive Breakpoints */
+    @media (max-width: 1120px) {
+      .hero-grid {
+        grid-template-columns: 1fr;
+      }
+      .microscope-grid {
+        grid-template-columns: 1fr;
+      }
+      .labs-grid, .faq-grid {
+        grid-template-columns: 1fr 1fr;
+      }
+    }
+
+    @media (max-width: 720px) {
+      .container {
+        padding: 0 14px;
+      }
+      .scenario-tabs {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .labs-grid, .faq-grid {
+        grid-template-columns: 1fr;
+      }
+      .chip-btn {
+        min-height: 44px;
+      }
+      .telemetry-grid {
+        grid-template-columns: 1fr 1fr;
+      }
+      .meta-strip {
+        grid-template-columns: 1fr;
+      }
+      .hex-bytes {
+        min-width: 176px;
+      }
+      .topbar-actions {
+        width: 100%;
+        justify-content: flex-start;
+      }
+    }
+
+    @media (max-width: 440px) {
+      .scenario-tabs {
+        grid-template-columns: 1fr;
+      }
+      .telemetry-grid {
+        grid-template-columns: 1fr;
+      }
+      h1 {
+        font-size: 1.72rem;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="#top" aria-label="SSH Packet Microscope home">
+        <svg class="brand-mark" viewBox="0 0 36 36" fill="none" role="img" aria-label="SSH Packet Microscope emblem showing an encrypted prism over a terminal packet">
+          <title>SSH Packet Microscope Emblem</title>
+          <rect x="2" y="2" width="32" height="32" rx="8" fill="#0d141d" stroke="#253447" stroke-width="1.5"/>
+          <path d="M8 12h12M8 18h20M8 24h14" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round"/>
+          <circle cx="25" cy="12" r="3" fill="#34f5b5"/>
+          <path d="M23 24l4-4 3 3-4 4-3-3z" fill="#ff6b4a"/>
+        </svg>
+        <div class="brand-text">
+          <span class="brand-title">SSH Packet Microscope <span class="badge-num">#059</span></span>
+          <span class="brand-sub">Day 18 • Autopilot 100 • Hacker &amp; Protocol</span>
+        </div>
+      </a>
+      <nav class="topbar-actions" aria-label="Primary actions">
+        <a class="nav-pill" href="#labs">Crypto &amp; Config Lab</a>
+        <a class="nav-pill coffee" href="https://buy.stripe.com/3cIfZg27PdKo2D64Ocfw40X" target="_blank" rel="noopener noreferrer">☕ Buy Us a Coffee</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top" class="container">
+    <section class="hero" aria-label="Overview and session telemetry">
+      <div class="hero-grid">
+        <div>
+          <div class="eyebrow"><span class="eyebrow-dot"></span>RFC 4253 • RFC 8731 • OpenSSH Agent Protocol</div>
+          <h1>See why <code>ssh -A</code> lets an untrusted bastion impersonate your key.</h1>
+          <p class="hero-pitch">
+            Step through every byte of Curve25519 key exchange, host-key pinning, agent forwarding socket hijacks, and
+            <code class="safe">ProxyJump (-J)</code> end-to-end tunneling. Every calculation runs locally in your browser.
+          </p>
+        </div>
+        <div class="telemetry-grid" aria-live="polite">
+          <div class="tele-card">
+            <div class="tele-label">Active KEX / Cipher</div>
+            <div class="tele-value cyan" id="teleCipher">curve25519-sha256</div>
+          </div>
+          <div class="tele-card">
+            <div class="tele-label">Agent Socket Exposure</div>
+            <div class="tele-value ok" id="teleSocket">LOCAL ONLY</div>
+          </div>
+          <div class="tele-card">
+            <div class="tele-label">Bastion Visibility</div>
+            <div class="tele-value cyan" id="teleVisibility">No bastion hop</div>
+          </div>
+          <div class="tele-card">
+            <div class="tele-label">Session Risk State</div>
+            <div class="tele-value ok" id="teleRisk">LOW • VERIFIED</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="controls-strip" role="region" aria-label="Scenario selection and playback controls">
+        <div class="scenario-tabs" role="tablist" aria-label="SSH Protocol Scenarios">
+          <button class="scenario-tab active" role="tab" aria-selected="true" data-scenario="kex">
+            <span class="tab-title">1. Curve25519 KEX <span class="tab-tag kex">KEX</span></span>
+            <span class="tab-sub">RFC 8731 handshake &amp; known_hosts pin</span>
+          </button>
+          <button class="scenario-tab" role="tab" aria-selected="false" data-scenario="agent-risk">
+            <span class="tab-title">2. Agent Forward Risk <span class="tab-tag risk">HIJACK</span></span>
+            <span class="tab-sub">Why ssh -A exposes SSH_AUTH_SOCK</span>
+          </button>
+          <button class="scenario-tab" role="tab" aria-selected="false" data-scenario="proxyjump">
+            <span class="tab-title">3. ProxyJump Tunnel <span class="tab-tag safe">SAFE</span></span>
+            <span class="tab-sub">Nested E2E direct-tcpip via ssh -J</span>
+          </button>
+          <button class="scenario-tab" role="tab" aria-selected="false" data-scenario="cert-ca">
+            <span class="tab-title">4. SSH Cert Authority <span class="tab-tag cert">CA</span></span>
+            <span class="tab-sub">Short-lived principals &amp; host certs</span>
+          </button>
+        </div>
+
+        <div class="playback-row">
+          <div class="btn-group">
+            <button class="btn" id="btnPrev" type="button" aria-label="Previous packet step">◀ Prev</button>
+            <button class="btn primary" id="btnPlay" type="button" aria-label="Play or pause sequence">▶ Play</button>
+            <button class="btn" id="btnNext" type="button" aria-label="Next packet step">Next ▶</button>
+            <button class="btn" id="btnReset" type="button" aria-label="Reset scenario to step 1">↺ Reset</button>
+            <select class="speed-select" id="speedSelect" aria-label="Playback speed">
+              <option value="2600">0.75× slow</option>
+              <option value="1800" selected>1× normal</option>
+              <option value="1150">1.5× fast</option>
+              <option value="720">2× rapid</option>
+            </select>
+          </div>
+
+          <div class="btn-group">
+            <button class="btn" id="btnThreatToggle" type="button" aria-pressed="false">⚠ Simulate Attack</button>
+            <button class="btn" id="btnWireView" type="button" aria-pressed="false">👁 Bastion Wire View</button>
+            <span class="step-progress" id="stepCounter">Step 1 / 6</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="microscope-grid" aria-label="SVG Sequence Diagram and Packet Microscope">
+      <!-- Left: SVG Sequence Diagram -->
+      <article class="panel">
+        <div class="panel-head">
+          <span class="panel-title">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M2 4h12M2 8h12M2 12h12" stroke="#38bdf8" stroke-width="1.6" stroke-linecap="round"/>
+              <circle cx="5" cy="4" r="2" fill="#34f5b5"/>
+              <circle cx="11" cy="8" r="2" fill="#ff6b4a"/>
+              <circle cx="6" cy="12" r="2" fill="#38bdf8"/>
+            </svg>
+            SVG Sequence Timeline
+          </span>
+          <span class="panel-badge cyan" id="seqModeBadge">NORMAL HANDSHAKE</span>
+        </div>
+
+        <div class="svg-stage">
+          <svg id="sequenceSvg" viewBox="0 0 720 420" role="img" aria-label="Interactive SSH packet sequence diagram showing messages traveling between client, bastion, and target server"></svg>
+        </div>
+
+        <div class="step-caption">
+          <div class="step-caption-head">
+            <h2 class="step-caption-title" id="captionTitle">Loading sequence...</h2>
+            <span class="panel-badge" id="captionDirection">CLIENT → SERVER</span>
+          </div>
+          <p class="step-caption-body" id="captionBody"></p>
+        </div>
+      </article>
+
+      <!-- Right: Live Packet Microscope -->
+      <article class="panel">
+        <div class="panel-head">
+          <span class="panel-title">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <rect x="2" y="2" width="12" height="12" rx="2" stroke="#34f5b5" stroke-width="1.5"/>
+              <path d="M5 6h6M5 9h4M5 12h5" stroke="#38bdf8" stroke-width="1.4" stroke-linecap="round"/>
+            </svg>
+            Packet Microscope
+          </span>
+          <span class="panel-badge" id="msgCodeBadge">SSH_MSG_20</span>
+        </div>
+
+        <div class="inspector-body">
+          <div class="meta-strip">
+            <div class="meta-box">
+              <div class="meta-k">Message Type</div>
+              <div class="meta-v" id="metaMsgName">—</div>
+            </div>
+            <div class="meta-box">
+              <div class="meta-k">Frame Length / State</div>
+              <div class="meta-v" id="metaLenState">—</div>
+            </div>
+          </div>
+
+          <div>
+            <div class="subhead">
+              <span>Decoded Fields (click to highlight bytes)</span>
+              <span id="fieldCountLabel">0 fields</span>
+            </div>
+            <div class="fields-list" id="fieldsList"></div>
+          </div>
+
+          <div>
+            <div class="subhead">
+              <span id="hexHeaderLabel">Wire Hex + ASCII Dump</span>
+              <span id="hexModeTag">DECODED</span>
+            </div>
+            <div class="hex-box" id="hexDump" aria-label="Hexadecimal packet dump"></div>
+          </div>
+
+          <div class="digest-row">
+            <button class="btn" id="btnHashPacket" type="button" style="min-height:44px;"># SHA-256 Digest</button>
+            <div class="digest-out" id="packetDigest">Click to hash active frame bytes via Web Crypto API.</div>
+          </div>
+
+          <div class="security-callout" id="securityCallout">
+            <strong>Security Implication</strong>
+            <span id="securityText"></span>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <!-- Working Client-Side Labs -->
+    <section id="labs" aria-label="Interactive Client-Side SSH Security Labs">
+      <div class="section-head">
+        <div>
+          <h2>Live In-Browser Protocol Labs</h2>
+          <p>Real RFC 7748 Curve25519 math, Web Crypto SHA-256 host-key pinning, and OpenSSH config risk auditing.</p>
+        </div>
+      </div>
+
+      <div class="labs-grid">
+        <!-- Lab 1: Real Curve25519 KEX -->
+        <article class="panel">
+          <div class="panel-head">
+            <span class="panel-title">Curve25519 KEX Math</span>
+            <span class="panel-badge ok" id="kexMatchBadge">RFC 7748</span>
+          </div>
+          <div class="lab-body">
+            <p class="lab-desc">Runs real BigInt Montgomery-ladder scalar multiplication in <code>GF(2²⁵⁵−19)</code> to prove Client and Server derive the identical shared secret <code>K</code> without transmitting private scalars.</p>
+            <div class="kv-block">
+              <span class="kv-label">Client Ephemeral Pub (Q_C = a·G)</span>
+              <span class="kv-val" id="kexClientPub">—</span>
+            </div>
+            <div class="kv-block">
+              <span class="kv-label">Server Ephemeral Pub (Q_S = b·G)</span>
+              <span class="kv-val" id="kexServerPub">—</span>
+            </div>
+            <div class="kv-block">
+              <span class="kv-label">Shared Secret K (a·Q_S == b·Q_C)</span>
+              <span class="kv-val mint" id="kexShared">—</span>
+            </div>
+            <div class="kv-block">
+              <span class="kv-label">Exchange Hash H (SHA-256)</span>
+              <span class="kv-val" id="kexHash">—</span>
+            </div>
+            <button class="btn primary" id="btnGenKex" type="button">↻ Generate New Ephemeral KEX</button>
+          </div>
+        </article>
+
+        <!-- Lab 2: SSH Config Risk Linter -->
+        <article class="panel">
+          <div class="panel-head">
+            <span class="panel-title">~/.ssh/config Risk Linter</span>
+            <span class="panel-badge" id="lintScoreBadge">READY</span>
+          </div>
+          <div class="lab-body">
+            <div class="preset-row">
+              <button class="chip-btn" type="button" data-config="unsafe">Unsafe -A</button>
+              <button class="chip-btn" type="button" data-config="proxyjump">Safe ProxyJump</button>
+              <button class="chip-btn" type="button" data-config="hardened">Hardened CA</button>
+            </div>
+            <textarea id="sshConfigInput" rows="7" aria-label="Paste OpenSSH client configuration to lint"></textarea>
+            <div class="btn-group">
+              <button class="btn" id="btnLintConfig" type="button">Scan Config</button>
+              <button class="btn" id="btnFixConfig" type="button">Generate Safe ProxyJump</button>
+            </div>
+            <div class="lint-results" id="lintResults" aria-live="polite"></div>
+          </div>
+        </article>
+
+        <!-- Lab 3: Host-Key Pinning Verifier -->
+        <article class="panel">
+          <div class="panel-head">
+            <span class="panel-title">Host-Key Pin Verifier</span>
+            <span class="panel-badge" id="pinStatusBadge">COMPARE</span>
+          </div>
+          <div class="lab-body">
+            <p class="lab-desc">Compute an OpenSSH <code>SHA256:</code> fingerprint directly from a public key blob and compare it against your pinned <code>known_hosts</code> entry.</p>
+            <div class="preset-row">
+              <button class="chip-btn" type="button" data-hostkey="valid">Valid Server Key</button>
+              <button class="chip-btn" type="button" data-hostkey="mitm">MitM Rotated Key</button>
+            </div>
+            <div>
+              <label class="subhead" for="pinnedFpInput"><span>Pinned Fingerprint (known_hosts)</span></label>
+              <input type="text" id="pinnedFpInput" aria-label="Pinned SHA-256 fingerprint">
+            </div>
+            <div>
+              <label class="subhead" for="presentedKeyInput"><span>Presented Host Key (Base64 blob)</span></label>
+              <textarea id="presentedKeyInput" rows="3" aria-label="Presented Base64 public key"></textarea>
+            </div>
+            <button class="btn" id="btnVerifyPin" type="button">Verify Pin via SHA-256</button>
+            <div class="kv-block">
+              <span class="kv-label">Computed Fingerprint</span>
+              <span class="kv-val" id="computedFpOut">—</span>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- FAQ -->
+    <section aria-label="Frequently Asked Questions">
+      <div class="section-head">
+        <div>
+          <h2>Protocol Reference &amp; FAQ</h2>
+          <p>Direct answers grounded in RFC 4253, RFC 8731, and OpenSSH agent behavior.</p>
+        </div>
+      </div>
+      <div class="faq-grid">
+        <article class="faq-card">
+          <h3>Can a bastion steal my private key with <code>ssh -A</code>?</h3>
+          <p>No—the private key stays inside your laptop's <code>ssh-agent</code>. Instead, root on the bastion hijacks your forwarded <code>$SSH_AUTH_SOCK</code> Unix socket and sends <code>SSH_AGENTC_SIGN_REQUEST</code> to authenticate as you against internal servers.</p>
+        </article>
+        <article class="faq-card">
+          <h3>Why does <code>ProxyJump (-J)</code> prevent impersonation?</h3>
+          <p><code>ssh -J</code> asks the bastion only to open a raw TCP forward (<code>direct-tcpip</code>). Your laptop runs a separate end-to-end encrypted SSH handshake with the internal box, exposes zero agent socket, and blinds the bastion to plaintext and signatures.</p>
+        </article>
+        <article class="faq-card">
+          <h3>Why verify host keys on first connect?</h3>
+          <p>Curve25519 encrypts traffic against passive eavesdroppers, but without pinning the server's Ed25519 host key (or verifying a Host CA certificate), an active attacker can run two separate KEX sessions and silently read or modify every command.</p>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container">
+      <div class="footer-inner">
+        <div>
+          <div class="footer-brand">Engineered by Neal Frazier Tech (@1nc0gn30) • NullAI Platform</div>
+          <p class="footer-sub">Day 18 of 100 Websites in 30 Days: AI Autopilot Edition • Project #059 SSH Packet Microscope • 100% Free &amp; Client-Side</p>
+        </div>
+        <div class="footer-links">
+          <a class="nav-pill" href="https://www.nealfrazier.tech/autopilot-100" target="_blank" rel="noopener noreferrer">Autopilot 100 Hub</a>
+          <a class="nav-pill" href="https://x.com/nealfraziertech" target="_blank" rel="noopener noreferrer">X (@nealfraziertech)</a>
+          <a class="nav-pill coffee" href="https://buy.stripe.com/3cIfZg27PdKo2D64Ocfw40X" target="_blank" rel="noopener noreferrer">☕ Buy Us a Coffee</a>
+        </div>
+      </div>
+      <div class="sol-row">
+        <span>Solana Tip:</span>
+        <span class="sol-addr" id="solAddress">GG2eQbVh8ut1BK6j1A2tz7pSySdLpD38BgyEhGcxdXoK</span>
+        <button class="chip-btn" type="button" id="btnCopySol">Copy SOL</button>
+      </div>
+    </div>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+  (() => {
+    "use strict";
+
+    // =========================================================================
+    // Helper: deterministic byte encoding for authentic wire dumps
+    // =========================================================================
+    const enc = new TextEncoder();
+
+    function hexToBytes(hex) {
+      const clean = hex.replace(/[^0-9a-fA-F]/g, "");
+      const out = new Uint8Array(Math.floor(clean.length / 2));
+      for (let i = 0; i < out.length; i++) {
+        out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+      }
+      return out;
+    }
+
+    function strToBytes(str) {
+      return enc.encode(str);
+    }
+
+    function uint32be(n) {
+      return new Uint8Array([(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]);
+    }
+
+    function concatBytes(...arrs) {
+      const len = arrs.reduce((s, a) => s + a.length, 0);
+      const out = new Uint8Array(len);
+      let off = 0;
+      for (const a of arrs) {
+        out.set(a, off);
+        off += a.length;
+      }
+      return out;
+    }
+
+    function bytesToHex(bytes) {
+      return Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+    }
+
+    function b64ToBytes(b64) {
+      const clean = b64.replace(/\s+/g, "");
+      const bin = atob(clean);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+
+    function bytesToB64NoPad(bytes) {
+      let s = "";
+      for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+      return btoa(s).replace(/=+$/, "");
+    }
+
+    // Build an SSH packet frame with field byte ranges tracked automatically
+    function buildPacket(parts) {
+      let cursor = 0;
+      const arrays = [];
+      const fields = [];
+      for (const p of parts) {
+        const b = typeof p.bytes === "function" ? p.bytes() : p.bytes;
+        fields.push({
+          name: p.name,
+          desc: p.desc,
+          start: cursor,
+          end: cursor + b.length,
+          danger: !!p.danger
+        });
+        arrays.push(b);
+        cursor += b.length;
+      }
+      return { bytes: concatBytes(...arrays), fields };
+    }
+
+    // =========================================================================
+    // RFC 7748 X25519 Curve25519 Implementation (Pure BigInt)
+    // =========================================================================
+    const P25519 = (1n << 255n) - 19n;
+    const A24 = 121665n;
+
+    function mod(n) {
+      const r = n % P25519;
+      return r >= 0n ? r : r + P25519;
+    }
+
+    function modPow(base, exp) {
+      let result = 1n;
+      let b = mod(base);
+      let e = exp;
+      while (e > 0n) {
+        if (e & 1n) result = mod(result * b);
+        b = mod(b * b);
+        e >>= 1n;
+      }
+      return result;
+    }
+
+    function clampScalar(bytes) {
+      const s = new Uint8Array(bytes);
+      s[0] &= 248;
+      s[31] &= 127;
+      s[31] |= 64;
+      return s;
+    }
+
+    function decodeLE(bytes) {
+      let n = 0n;
+      for (let i = 0; i < 32; i++) {
+        n += BigInt(bytes[i]) << BigInt(8 * i);
+      }
+      return n;
+    }
+
+    function encodeLE(n) {
+      const out = new Uint8Array(32);
+      let x = mod(n);
+      for (let i = 0; i < 32; i++) {
+        out[i] = Number(x & 255n);
+        x >>= 8n;
+      }
+      return out;
+    }
+
+    function x25519(scalarBytes, uBytes) {
+      const k = decodeLE(clampScalar(scalarBytes));
+      const u = decodeLE(uBytes) & ((1n << 255n) - 1n);
+      const x1 = u;
+      let x2 = 1n, z2 = 0n, x3 = u, z3 = 1n;
+      let swap = 0n;
+
+      for (let t = 254; t >= 0; t--) {
+        const kt = (k >> BigInt(t)) & 1n;
+        swap ^= kt;
+        if (swap) {
+          [x2, x3] = [x3, x2];
+          [z2, z3] = [z3, z2];
+        }
+        swap = kt;
+        const A = mod(x2 + z2);
+        const AA = mod(A * A);
+        const B = mod(x2 - z2);
+        const BB = mod(B * B);
+        const E = mod(AA - BB);
+        const C = mod(x3 + z3);
+        const D = mod(x3 - z3);
+        const DA = mod(D * A);
+        const CB = mod(C * B);
+        x3 = mod((DA + CB) * (DA + CB));
+        z3 = mod(x1 * mod((DA - CB) * (DA - CB)));
+        x2 = mod(AA * BB);
+        z2 = mod(E * mod(AA + mod(A24 * E)));
+      }
+      if (swap) {
+        [x2, x3] = [x3, x2];
+        [z2, z3] = [z3, z2];
+      }
+      return encodeLE(mod(x2 * modPow(z2, P25519 - 2n)));
+    }
+
+    const BASE_U = new Uint8Array(32);
+    BASE_U[0] = 9;
+
+    // =========================================================================
+    // Protocol Scenarios Data Model (TypeScript-structured)
+    // =========================================================================
+    const SCENARIOS = {
+      kex: {
+        id: "kex",
+        label: "Curve25519 KEX & Host-Key Pinning",
+        cipher: "curve25519-sha256",
+        socket: "LOCAL ONLY",
+        visibility: "Passive Wire",
+        actors: [
+          { id: "client", name: "Laptop", sub: "ssh client", color: "#34f5b5" },
+          { id: "wire", name: "Network / MitM", sub: "untrusted link", color: "#38bdf8" },
+          { id: "server", name: "prod-web-01", sub: "sshd :22", color: "#8fa1b7" }
+        ],
+        steps: [
+          {
+            from: 0, to: 2, code: "BANNER", msgName: "SSH Protocol Version Exchange",
+            state: "PLAINTEXT", encrypted: false, risk: "low",
+            title: "1. Cleartext Banner Exchange",
+            body: "Client and server exchange software strings before any encryption exists. This string becomes V_C and V_S inside the later exchange hash H.",
+            security: "Banners are unencrypted and unauthenticated. They reveal OpenSSH versions and are cryptographically bound into H so a downgrade attacker cannot tamper with them silently.",
+            packet: buildPacket([
+              { name: "banner", desc: "Client protocol version & software ID (V_C)", bytes: strToBytes("SSH-2.0-OpenSSH_9.7\r\n") }
+            ])
+          },
+          {
+            from: 0, to: 2, code: "MSG 20", msgName: "SSH_MSG_KEXINIT",
+            state: "PLAINTEXT", encrypted: false, risk: "low",
+            title: "2. Algorithm Negotiation (KEXINIT)",
+            body: "Both sides advertise supported KEX, host-key, AEAD cipher, and MAC algorithms. First mutually supported algorithm wins: curve25519-sha256 + chacha20-poly1305.",
+            security: "Both raw KEXINIT payloads (I_C, I_S) are hashed later into H. Strict-KEX (Terrapin fix) resets sequence numbers at NEWKEYS.",
+            packet: buildPacket([
+              { name: "msg_code", desc: "SSH_MSG_KEXINIT (0x14 / 20)", bytes: new Uint8Array([0x14]) },
+              { name: "cookie", desc: "16-byte CSPRNG nonce", bytes: hexToBytes("9f4a21c8b03e7d12aa556677889900bb") },
+              { name: "kex_algos", desc: "Preferred key exchange list", bytes: concatBytes(uint32be(17), strToBytes("curve25519-sha256")) },
+              { name: "cipher", desc: "AEAD transport cipher", bytes: concatBytes(uint32be(20), strToBytes("chacha20-poly1305@ss")) }
+            ])
+          },
+          {
+            from: 0, to: 2, code: "MSG 30", msgName: "SSH_MSG_KEX_ECDH_INIT",
+            state: "PLAINTEXT (EPHEMERAL PUB)", encrypted: false, risk: "low",
+            title: "3. Client Sends Ephemeral Q_C",
+            body: "Your laptop generates a one-time Curve25519 secret scalar 'a' in RAM, computes public point Q_C = a·G (32 bytes), and sends only Q_C over the wire.",
+            security: "Forward secrecy starts here: because 'a' is destroyed after the handshake, even stealing the server's long-term host key later cannot decrypt this session.",
+            packet: buildPacket([
+              { name: "msg_code", desc: "SSH_MSG_KEX_ECDH_INIT (0x1e / 30)", bytes: new Uint8Array([0x1e]) },
+              { name: "q_c_len", desc: "Length prefix = 32 bytes", bytes: uint32be(32) },
+              { name: "q_c", desc: "Client ephemeral Curve25519 pubkey Q_C", bytes: hexToBytes("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a") }
+            ])
+          },
+          {
+            from: 2, to: 0, code: "MSG 31", msgName: "SSH_MSG_KEX_ECDH_REPLY",
+            state: "SIGNED BY HOST KEY", encrypted: false, risk: "low",
+            attackOverride: {
+              from: 1, to: 0, risk: "danger", state: "MISMATCHED HOST KEY (MitM)",
+              title: "4. WARNING: MitM Injects Spoofed Host Key!",
+              body: "Active attacker intercepts KEX_ECDH_REPLY and substitutes their own ephemeral Q_M and rogue Ed25519 host key K_M. known_hosts SHA-256 pin FAILS immediately!",
+              security: "Host-key pinning catches this attack BEFORE your password or public key auth is ever sent. Never type 'yes' blindly to REMOTE HOST IDENTIFICATION HAS CHANGED."
+            },
+            title: "4. Server Replies with Q_S, K_S & Signature",
+            body: "Server sends its host key K_S, ephemeral pubkey Q_S, and signature Sig(H) proving it owns the private key matching K_S. Client verifies SHA256(K_S) against ~/.ssh/known_hosts.",
+            security: "Curve25519 creates secrecy; host-key pinning creates identity. Without verifying K_S against known_hosts, an attacker could run two separate KEX exchanges.",
+            packet: buildPacket([
+              { name: "msg_code", desc: "SSH_MSG_KEX_ECDH_REPLY (0x1f / 31)", bytes: new Uint8Array([0x1f]) },
+              { name: "k_s_hdr", desc: "Host key type (ssh-ed25519)", bytes: strToBytes("ssh-ed25519") },
+              { name: "q_s", desc: "Server ephemeral Curve25519 pubkey Q_S", bytes: hexToBytes("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f") },
+              { name: "sig_h", desc: "Ed25519 signature over exchange hash H", bytes: hexToBytes("5b8c1f02a49e7710d23344aa9c0e6f11"), danger: false }
+            ]),
+            attackPacket: buildPacket([
+              { name: "msg_code", desc: "SSH_MSG_KEX_ECDH_REPLY (0x1f / 31)", bytes: new Uint8Array([0x1f]) },
+              { name: "k_s_hdr", desc: "SPOOFED host key blob!", bytes: strToBytes("MITM-ed2551"), danger: true },
+              { name: "q_s", desc: "Attacker ephemeral Q_M (split KEX)", bytes: hexToBytes("deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"), danger: true },
+              { name: "sig_h", desc: "Signature fails pinned known_hosts check", bytes: hexToBytes("ff00ff00bad0c0de1337deadbeef0099"), danger: true }
+            ])
+          },
+          {
+            from: 0, to: 2, code: "MSG 21", msgName: "SSH_MSG_NEWKEYS",
+            state: "SWITCH TO AEAD", encrypted: true, risk: "low",
+            title: "5. Both Sides Activate Derived AEAD Keys",
+            body: "Both endpoints derive 6 symmetric keys (IVs, encryption keys, MAC keys) from shared secret K and exchange hash H, then send SSH_MSG_NEWKEYS.",
+            security: "Every frame after NEWKEYS is encrypted and authenticated with ChaCha20-Poly1305. A passive observer now sees only opaque random-looking ciphertext.",
+            packet: buildPacket([
+              { name: "msg_code", desc: "SSH_MSG_NEWKEYS (0x15 / 21)", bytes: new Uint8Array([0x15]) },
+              { name: "cipher_state", desc: "AEAD nonce counter initialized to 0", bytes: hexToBytes("0000000000000000") },
+              { name: "poly1305_tag", desc: "16-byte authentication tag (next frames)", bytes: hexToBytes("a3c9e1f08b72d4156e33c1b902fa4418") }
+            ])
+          },
+          {
+            from: 0, to: 2, code: "MSG 50", msgName: "SSH_MSG_USERAUTH_REQUEST",
+            state: "ENCRYPTED • AEAD", encrypted: true, risk: "low",
+            title: "6. Encrypted Public-Key Authentication",
+            body: "Inside the encrypted tunnel, your client signs the session_id with your Ed25519 private key. The private key never crosses the network.",
+            security: "Because the signature binds session_id (the initial H), it cannot be replayed against a different server or future SSH connection.",
+            packet: buildPacket([
+              { name: "msg_code", desc: "SSH_MSG_USERAUTH_REQUEST (0x32 / 50)", bytes: new Uint8Array([0x32]) },
+              { name: "user", desc: "Requested remote account", bytes: strToBytes("deploy") },
+              { name: "method", desc: "Auth method", bytes: strToBytes("publickey") },
+              { name: "sig", desc: "Ed25519 sig(session_id || payload)", bytes: hexToBytes("4c8a91e02f7b11c3d8a0e1f45562b890") }
+            ])
+          }
+        ]
+      },
+
+      "agent-risk": {
+        id: "agent-risk",
+        label: "Agent Forwarding Hijack (ssh -A)",
+        cipher: "ssh -A (EXPOSED)",
+        socket: "FORWARDED TO BASTION",
+        visibility: "Root sees $SSH_AUTH_SOCK",
+        actors: [
+          { id: "laptop", name: "Laptop + ssh-agent", sub: "holds id_ed25519", color: "#34f5b5" },
+          { id: "bastion", name: "Untrusted Bastion", sub: "/tmp/ssh-X/agent.42", color: "#ff6b4a" },
+          { id: "prod", name: "Internal prod-db", sub: "trusts your pubkey", color: "#38bdf8" }
+        ],
+        steps: [
+          {
+            from: 0, to: 1, code: "REQ", msgName: "auth-agent-req@openssh.com",
+            state: "RISK: SOCKET OPENED", encrypted: true, risk: "warn",
+            title: "1. Client Enables Agent Forwarding (-A)",
+            body: "Running ssh -A asks the bastion sshd to create a Unix domain socket (/tmp/ssh-9f2a/agent.42) bridged back to your laptop's ssh-agent channel.",
+            security: "Even though your private key stays on your laptop, ANY process on the bastion with access to that Unix socket (root, or compromised account) can ask your agent to sign challenges.",
+            packet: buildPacket([
+              { name: "msg_code", desc: "SSH_MSG_CHANNEL_REQUEST (0x62 / 98)", bytes: new Uint8Array([0x62]) },
+              { name: "req_type", desc: "Agent forwarding extension", bytes: strToBytes("auth-agent-req@openssh.com"), danger: true },
+              { name: "want_reply", desc: "Expect success boolean", bytes: new Uint8Array([0x01]) }
+            ])
+          },
+          {
+            from: 1, to: 1, code: "HIJACK", msgName: "UNIX CONNECT $SSH_AUTH_SOCK",
+            state: "COMPROMISED BASTION", encrypted: false, risk: "danger",
+            title: "2. Attacker Finds Your Forwarded Socket",
+            body: "A compromised bastion (or malicious root admin) scans /tmp/ssh-*/agent.* and sets SSH_AUTH_SOCK=/tmp/ssh-9f2a/agent.42 in their own shell.",
+            security: "Filesystem permissions (0600) stop other unprivileged users, NOT root, NOT kernel exploits, and NOT anything running inside your own compromised bastion account.",
+            packet: buildPacket([
+              { name: "cmd", desc: "Attacker enumerates active sockets", bytes: strToBytes("SSH_AUTH_SOCK=/tmp/ssh-9f2a/agent.42"), danger: true },
+              { name: "uid", desc: "Effective UID on bastion: root (0)", bytes: hexToBytes("00000000"), danger: true }
+            ])
+          },
+          {
+            from: 1, to: 2, code: "INIT", msgName: "Attacker Connects to prod-db",
+            state: "IMPERSONATION STARTED", encrypted: true, risk: "danger",
+            title: "3. Attacker Starts SSH to Internal prod-db",
+            body: "From the bastion, the attacker runs `ssh admin@prod-db`. prod-db replies with a fresh session_id challenge expecting a signature from your Ed25519 key.",
+            security: "prod-db has no way to tell whether the request came from your laptop or from an attacker sitting on the bastion.",
+            packet: buildPacket([
+              { name: "target", desc: "Internal host trusting your pubkey", bytes: strToBytes("admin@prod-db.internal:22"), danger: true },
+              { name: "session_id", desc: "Fresh challenge issued by prod-db", bytes: hexToBytes("7a1c9f0044b2e8d1a09876543210fedc"), danger: true }
+            ])
+          },
+          {
+            from: 1, to: 0, code: "AGENT 13", msgName: "SSH_AGENTC_SIGN_REQUEST",
+            state: "FORWARDED TO LAPTOP", encrypted: true, risk: "danger",
+            title: "4. Silent Sign Request Hits Your Laptop!",
+            body: "Bastion attacker sends message code 13 (SSH_AGENTC_SIGN_REQUEST) down your forwarded channel containing prod-db's challenge bytes.",
+            security: "ssh-agent does NOT show which destination host requested the signature unless you use ssh-askpass confirm (-c) or hardware FIDO2 touch! It signs silently.",
+            packet: buildPacket([
+              { name: "msg_code", desc: "SSH_AGENTC_SIGN_REQUEST (0x0d / 13)", bytes: new Uint8Array([0x0d]), danger: true },
+              { name: "key_blob", desc: "Your public key identifier", bytes: strToBytes("ssh-ed25519"), danger: true },
+              { name: "data", desc: "prod-db challenge bytes (blindly signed!)", bytes: hexToBytes("7a1c9f0044b2e8d1a09876543210fedc"), danger: true },
+              { name: "flags", desc: "Signature flags (0)", bytes: uint32be(0) }
+            ])
+          },
+          {
+            from: 0, to: 1, code: "AGENT 14", msgName: "SSH_AGENT_SIGN_RESPONSE",
+            state: "KEY IMPERSONATED", encrypted: true, risk: "danger",
+            title: "5. Your Own Agent Signs for the Attacker",
+            body: "Your laptop signs the challenge with your real private key and sends the valid signature back to the attacker on the bastion.",
+            security: "The private key NEVER left your laptop—yet the attacker now holds a valid cryptographic proof of your identity for prod-db.",
+            packet: buildPacket([
+              { name: "msg_code", desc: "SSH_AGENT_SIGN_RESPONSE (0x0e / 14)", bytes: new Uint8Array([0x0e]), danger: true },
+              { name: "sig_len", desc: "Ed25519 signature length (64B preview)", bytes: uint32be(64) },
+              { name: "signature", desc: "Valid signature produced by YOUR key", bytes: hexToBytes("e9f41122aa33bb44cc55dd66ee77ff889900aabbccddeeff"), danger: true }
+            ])
+          },
+          {
+            from: 1, to: 2, code: "SHELL", msgName: "IMPERSONATED LOGIN GRANTED",
+            state: "BREACH COMPLETE", encrypted: true, risk: "danger",
+            title: "6. Attacker Logs into prod-db as YOU",
+            body: "Attacker forwards your valid signature to prod-db. Audit logs on prod-db record a completely legitimate login from your personal key.",
+            security: "Fix: remove ForwardAgent yes and switch to ProxyJump (-J). Also add -o ForwardAgent=no in Host * inside ~/.ssh/config.",
+            packet: buildPacket([
+              { name: "status", desc: "SSH_MSG_USERAUTH_SUCCESS (0x34 / 52)", bytes: new Uint8Array([0x34]), danger: true },
+              { name: "audit", desc: "Logged identity on prod-db", bytes: strToBytes("Accepted publickey for admin"), danger: true }
+            ])
+          }
+        ]
+      },
+
+      proxyjump: {
+        id: "proxyjump",
+        label: "ProxyJump Safe Tunnel (ssh -J)",
+        cipher: "2× Nested ChaCha20",
+        socket: "NONE EXPOSED",
+        visibility: "Opaque Ciphertext Only",
+        actors: [
+          { id: "laptop", name: "Laptop", sub: "E2E key owner", color: "#34f5b5" },
+          { id: "bastion", name: "Bastion (Jump)", sub: "dumb TCP pipe", color: "#8fa1b7" },
+          { id: "prod", name: "Internal prod-db", sub: "E2E endpoint", color: "#38bdf8" }
+        ],
+        steps: [
+          {
+            from: 0, to: 1, code: "OUTER KEX", msgName: "Outer SSH Session to Bastion",
+            state: "NO AGENT FORWARD", encrypted: true, risk: "low",
+            title: "1. Authenticate to Bastion (No -A)",
+            body: "Your laptop connects to bastion with ForwardAgent disabled. No $SSH_AUTH_SOCK is created on the bastion host.",
+            security: "Even if the bastion is fully rooted, there is zero Unix socket for an attacker to hijack.",
+            packet: buildPacket([
+              { name: "msg_code", desc: "SSH_MSG_USERAUTH_REQUEST (0x32 / 50)", bytes: new Uint8Array([0x32]) },
+              { name: "agent_fwd", desc: "ForwardAgent flag = disabled", bytes: strToBytes("ForwardAgent=no") },
+              { name: "user", desc: "Low-priv jump user", bytes: strToBytes("jump") }
+            ])
+          },
+          {
+            from: 0, to: 1, code: "MSG 90", msgName: "SSH_MSG_CHANNEL_OPEN (direct-tcpip)",
+            state: "RAW TCP TUNNEL", encrypted: true, risk: "low",
+            title: "2. Open direct-tcpip Channel via Bastion",
+            body: "ssh -J asks the bastion to open a raw TCP connection to prod-db:22 and blindly shuffle encrypted bytes back and forth.",
+            security: "Bastion acts purely like a layer-4 router. It does NOT participate in the internal server's authentication or key exchange.",
+            packet: buildPacket([
+              { name: "msg_code", desc: "SSH_MSG_CHANNEL_OPEN (0x5a / 90)", bytes: new Uint8Array([0x5a]) },
+              { name: "type", desc: "Channel type", bytes: strToBytes("direct-tcpip") },
+              { name: "dst_host", desc: "Target internal host", bytes: strToBytes("prod-db.internal") },
+              { name: "dst_port", desc: "Port 22", bytes: uint32be(22) }
+            ])
+          },
+          {
+            from: 0, to: 2, code: "INNER KEX", msgName: "Nested Curve25519 KEX (E2E)",
+            state: "OPAQUE TO BASTION", encrypted: true, risk: "low",
+            title: "3. Laptop Runs Inner KEX Directly with prod-db",
+            body: "Your laptop and prod-db run a brand new Curve25519 handshake inside the direct-tcpip pipe. Bastion only relays bytes it cannot decrypt or forge.",
+            security: "If bastion tries to MitM the inner handshake, your laptop checks prod-db's pinned known_hosts key and aborts immediately!",
+            packet: buildPacket([
+              { name: "outer_wrap", desc: "Outer bastion ciphertext envelope", bytes: hexToBytes("9912ab34cd56ef78") },
+              { name: "inner_kex", desc: "End-to-end encrypted inner payload", bytes: hexToBytes("7b2e0c9a55d18f40e321a6bb9004f7c2") }
+            ])
+          },
+          {
+            from: 0, to: 2, code: "E2E AUTH", msgName: "Private Signature Stays E2E",
+            state: "ZERO EXPOSURE", encrypted: true, risk: "low",
+            title: "4. Laptop Authenticates Directly to prod-db",
+            body: "Your laptop signs prod-db's session_id locally and transmits the signature inside the inner ChaCha20 tunnel.",
+            security: "Bastion root cannot see the signature, cannot request new signatures, and cannot open a second connection to any internal box.",
+            packet: buildPacket([
+              { name: "inner_msg", desc: "Encrypted inside inner E2E stream", bytes: hexToBytes("f4e81290aa7bc31188d922e041c7550f") },
+              { name: "poly1305", desc: "Inner AEAD tag verified only by prod-db", bytes: hexToBytes("12ab34cd56ef7890") }
+            ])
+          },
+          {
+            from: 2, to: 0, code: "SHELL", msgName: "Isolated Interactive Session",
+            state: "VERIFIED E2E", encrypted: true, risk: "low",
+            title: "5. Safe Shell — Bastion Blinded",
+            body: "Your terminal commands and database output travel double-encrypted across the bastion. Bastion never sees plaintext keystrokes or credentials.",
+            security: "Combine ProxyJump with `IdentitiesOnly yes` and `ForwardAgent no` in ~/.ssh/config for rock-solid zero-trust bastion access.",
+            packet: buildPacket([
+              { name: "channel_data", desc: "SSH_MSG_CHANNEL_DATA (0x5e / 94)", bytes: new Uint8Array([0x5e]) },
+              { name: "ciphertext", desc: "Double-encrypted shell frame", bytes: hexToBytes("3a7c9e12b4f608d2e1a5c3974b801f22") }
+            ])
+          }
+        ]
+      },
+
+      "cert-ca": {
+        id: "cert-ca",
+        label: "Short-Lived SSH Certificates",
+        cipher: "ssh-ed25519-cert-v01",
+        socket: "TTL 8h • BOUND",
+        visibility: "Zero TOFU Drift",
+        actors: [
+          { id: "ca", name: "SSH CA", sub: "short-lived signer", color: "#f5b942" },
+          { id: "client", name: "Laptop", sub: "cert + key", color: "#34f5b5" },
+          { id: "server", name: "Fleet Host", sub: "trusts @cert-auth", color: "#38bdf8" }
+        ],
+        steps: [
+          {
+            from: 0, to: 1, code: "SIGN", msgName: "ssh-keygen -s user_ca -V +8h",
+            state: "TTL 8 HOURS", encrypted: true, risk: "low",
+            title: "1. CA Issues Ephemeral User Certificate",
+            body: "Instead of static authorized_keys files across 200 servers, your SSO-gated CA signs your public key with explicit principals and an 8-hour expiry.",
+            security: "If a laptop key leaks later, the certificate automatically expires. No frantic authorized_keys cleanup across the fleet.",
+            packet: buildPacket([
+              { name: "cert_type", desc: "OpenSSH v01 Ed25519 certificate", bytes: strToBytes("ssh-ed25519-cert-v01") },
+              { name: "principals", desc: "Allowed usernames", bytes: strToBytes("deploy,readonly") },
+              { name: "valid_before", desc: "Unix epoch expiration (+8h)", bytes: hexToBytes("69492f80") }
+            ])
+          },
+          {
+            from: 1, to: 2, code: "HOST CA", msgName: "Verify Server Host Certificate",
+            state: "NO TOFU WARNINGS", encrypted: false, risk: "low",
+            title: "2. Client Trusts @cert-authority in known_hosts",
+            body: "One line (`@cert-authority *.internal ssh-ed25519 AAAA...`) lets your laptop verify every newly booted autoscaling server without Trust-On-First-Use prompts.",
+            security: "Eliminates prompt fatigue that trains engineers to blindly type 'yes' on real MitM attacks.",
+            packet: buildPacket([
+              { name: "host_cert", desc: "Signed host key for prod-web-04", bytes: strToBytes("prod-web-04.internal") },
+              { name: "ca_sig", desc: "Host CA Ed25519 signature", bytes: hexToBytes("77c2e19a04b83d11f2a655e9c0112233") }
+            ])
+          },
+          {
+            from: 1, to: 2, code: "AUTH", msgName: "Certificate Auth + Critical Options",
+            state: "LEAST PRIVILEGE", encrypted: true, risk: "low",
+            title: "3. Server Verifies CA Signature & Principals",
+            body: "Server verifies the cert signature using TrustedUserCAKeys, checks current timestamp against valid_before, and enforces critical options like no-agent-forwarding.",
+            security: "Certificates can literally embed `no-agent-forwarding` and `source-address` restrictions so ssh -A is refused server-side!",
+            packet: buildPacket([
+              { name: "critical_opt", desc: "Disallow agent forwarding", bytes: strToBytes("no-agent-forwarding") },
+              { name: "source_addr", desc: "Bound VPN CIDR", bytes: strToBytes("10.20.0.0/16") },
+              { name: "result", desc: "USERAUTH_SUCCESS (0x34)", bytes: new Uint8Array([0x34]) }
+            ])
+          }
+        ]
+      }
+    };
+
+    // =========================================================================
+    // Application State
+    // =========================================================================
+    const state = {
+      scenarioId: "kex",
+      stepIndex: 0,
+      selectedField: 0,
+      playing: false,
+      playTimer: null,
+      attackMode: false,
+      wireView: false
+    };
+
+    // Elements
+    const el = {
+      teleCipher: document.getElementById("teleCipher"),
+      teleSocket: document.getElementById("teleSocket"),
+      teleVisibility: document.getElementById("teleVisibility"),
+      teleRisk: document.getElementById("teleRisk"),
+      seqModeBadge: document.getElementById("seqModeBadge"),
+      sequenceSvg: document.getElementById("sequenceSvg"),
+      captionTitle: document.getElementById("captionTitle"),
+      captionDirection: document.getElementById("captionDirection"),
+      captionBody: document.getElementById("captionBody"),
+      msgCodeBadge: document.getElementById("msgCodeBadge"),
+      metaMsgName: document.getElementById("metaMsgName"),
+      metaLenState: document.getElementById("metaLenState"),
+      fieldCountLabel: document.getElementById("fieldCountLabel"),
+      fieldsList: document.getElementById("fieldsList"),
+      hexDump: document.getElementById("hexDump"),
+      hexModeTag: document.getElementById("hexModeTag"),
+      securityCallout: document.getElementById("securityCallout"),
+      securityText: document.getElementById("securityText"),
+      packetDigest: document.getElementById("packetDigest"),
+      stepCounter: document.getElementById("stepCounter"),
+      btnPrev: document.getElementById("btnPrev"),
+      btnNext: document.getElementById("btnNext"),
+      btnPlay: document.getElementById("btnPlay"),
+      btnReset: document.getElementById("btnReset"),
+      btnThreatToggle: document.getElementById("btnThreatToggle"),
+      btnWireView: document.getElementById("btnWireView"),
+      speedSelect: document.getElementById("speedSelect"),
+      btnHashPacket: document.getElementById("btnHashPacket"),
+      toast: document.getElementById("toast")
+    };
+
+    function showToast(msg) {
+      el.toast.textContent = msg;
+      el.toast.classList.add("show");
+      clearTimeout(showToast._t);
+      showToast._t = setTimeout(() => el.toast.classList.remove("show"), 2200);
+    }
+
+    function getActiveStepObj() {
+      const sc = SCENARIOS[state.scenarioId];
+      const raw = sc.steps[state.stepIndex];
+      const useAttack = state.attackMode && raw.attackOverride;
+      return {
+        sc,
+        from: useAttack ? raw.attackOverride.from : raw.from,
+        to: useAttack ? raw.attackOverride.to : raw.to,
+        code: raw.code,
+        msgName: raw.msgName,
+        state: useAttack ? raw.attackOverride.state : raw.state,
+        encrypted: raw.encrypted,
+        risk: useAttack ? raw.attackOverride.risk : raw.risk,
+        title: useAttack ? raw.attackOverride.title : raw.title,
+        body: useAttack ? raw.attackOverride.body : raw.body,
+        security: useAttack ? raw.attackOverride.security : raw.security,
+        packet: (useAttack && raw.attackPacket) ? raw.attackPacket : raw.packet
+      };
+    }
+
+    // Deterministic ciphertext scrambling for "Bastion Wire View" toggle
+    function scrambleForWire(bytes, seed) {
+      const out = new Uint8Array(bytes.length);
+      for (let i = 0; i < bytes.length; i++) {
+        out[i] = (bytes[i] ^ ((i * 73 + seed * 41 + 0xa5) & 255)) & 255;
+      }
+      return out;
+    }
+
+    // =========================================================================
+    // Render SVG Sequence Diagram
+    // =========================================================================
+    function renderSequenceSvg() {
+      const sc = SCENARIOS[state.scenarioId];
+      const steps = sc.steps;
+      const svg = el.sequenceSvg;
+      const width = 720;
+      const headerH = 66;
+      const rowH = 54;
+      const height = headerH + steps.length * rowH + 28;
+      svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+
+      const xs = [126, 360, 594];
+      const ns = "http://www.w3.org/2000/svg";
+      const make = (tag, attrs = {}, text) => {
+        const node = document.createElementNS(ns, tag);
+        for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+        if (text !== undefined) node.textContent = text;
+        return node;
+      };
+
+      svg.innerHTML = "";
+
+      // Defs for arrow markers and glow
+      const defs = make("defs");
+      const markers = [
+        { id: "arr-cyan", color: "#38bdf8" },
+        { id: "arr-mint", color: "#34f5b5" },
+        { id: "arr-danger", color: "#ff6b4a" },
+        { id: "arr-amber", color: "#f5b942" }
+      ];
+      for (const m of markers) {
+        const mk = make("marker", {
+          id: m.id, viewBox: "0 0 10 10", refX: "9", refY: "5",
+          markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse"
+        });
+        mk.appendChild(make("path", { d: "M 0 1 L 10 5 L 0 9 z", fill: m.color }));
+        defs.appendChild(mk);
+      }
+      svg.appendChild(defs);
+
+      // Highlight exposed zone for agent-risk
+      if (state.scenarioId === "agent-risk") {
+        svg.appendChild(make("rect", {
+          x: 274, y: 8, width: 172, height: height - 18, rx: 10,
+          fill: "rgba(255, 107, 74, 0.06)", stroke: "rgba(255, 107, 74, 0.35)",
+          "stroke-dasharray": "5 4", "stroke-width": "1.2"
+        }));
+      }
+
+      // Highlight blinded relay zone for proxyjump
+      if (state.scenarioId === "proxyjump") {
+        svg.appendChild(make("rect", {
+          x: 274, y: 8, width: 172, height: height - 18, rx: 10,
+          fill: "rgba(52, 245, 181, 0.04)", stroke: "rgba(52, 245, 181, 0.25)",
+          "stroke-dasharray": "5 4", "stroke-width": "1.2"
+        }));
+      }
+
+      // Lifelines
+      sc.actors.forEach((a, idx) => {
+        const x = xs[idx];
+        svg.appendChild(make("line", {
+          x1: x, y1: headerH - 4, x2: x, y2: height - 14,
+          stroke: "#233041", "stroke-width": "1.5", "stroke-dasharray": "4 5"
+        }));
+        const g = make("g");
+        g.appendChild(make("rect", {
+          x: x - 84, y: 14, width: 168, height: 42, rx: 8,
+          fill: "#101722", stroke: a.color, "stroke-width": "1.4"
+        }));
+        g.appendChild(make("text", {
+          x, y: 33, "text-anchor": "middle", fill: "#eef4fb",
+          "font-family": "Space Grotesk, sans-serif", "font-size": "12.5", "font-weight": "700"
+        }, a.name));
+        g.appendChild(make("text", {
+          x, y: 48, "text-anchor": "middle", fill: a.color,
+          "font-family": "JetBrains Mono, monospace", "font-size": "9.5"
+        }, a.sub));
+        svg.appendChild(g);
+      });
+
+      // Packet rows
+      steps.forEach((raw, idx) => {
+        const useAttack = state.attackMode && raw.attackOverride;
+        const from = useAttack ? raw.attackOverride.from : raw.from;
+        const to = useAttack ? raw.attackOverride.to : raw.to;
+        const risk = useAttack ? raw.attackOverride.risk : raw.risk;
+        const isActive = idx === state.stepIndex;
+        const isPast = idx < state.stepIndex;
+        const y = headerH + idx * rowH + 28;
+
+        const g = make("g", { class: "svg-step-row", "data-step": idx });
+        g.addEventListener("click", () => {
+          state.stepIndex = idx;
+          state.selectedField = 0;
+          renderAll();
+        });
+
+        g.appendChild(make("rect", {
+          class: "step-bg",
+          x: 12, y: y - 22, width: width - 24, height: 44, rx: 7,
+          fill: isActive ? (risk === "danger" ? "rgba(255,107,74,0.12)" : "rgba(56,189,248,0.10)") : "transparent",
+          stroke: isActive ? (risk === "danger" ? "#ff6b4a" : "#38bdf8") : "transparent",
+          "stroke-width": isActive ? "1.1" : "0"
+        }));
+
+        const color = risk === "danger" ? "#ff6b4a" : risk === "warn" ? "#f5b942" : raw.encrypted ? "#34f5b5" : "#38bdf8";
+        const markerId = risk === "danger" ? "arr-danger" : risk === "warn" ? "arr-amber" : raw.encrypted ? "arr-mint" : "arr-cyan";
+        const opacity = isActive ? "1" : isPast ? "0.72" : "0.34";
+
+        const x1 = xs[from];
+        const x2 = xs[to];
+
+        if (from === to) {
+          // Self-loop (e.g. bastion hijacking /tmp socket)
+          g.appendChild(make("path", {
+            d: `M ${x1} ${y - 8} C ${x1 + 78} ${y - 20}, ${x1 + 78} ${y + 20}, ${x1 + 4} ${y + 10}`,
+            fill: "none", stroke: color, "stroke-width": isActive ? "2.6" : "1.8",
+            "marker-end": `url(#${markerId})`, opacity
+          }));
+          g.appendChild(make("text", {
+            x: x1 + 64, y: y + 4, fill: color,
+            "font-family": "JetBrains Mono, monospace", "font-size": "10", "font-weight": "700", opacity
+          }, `${raw.code}: ${raw.msgName.slice(0, 22)}`));
+        } else {
+          const pad = x2 > x1 ? 6 : -6;
+          g.appendChild(make("line", {
+            x1: x1 + pad, y1: y, x2: x2 - pad, y2: y,
+            stroke: color, "stroke-width": isActive ? "2.8" : "1.8",
+            "stroke-dasharray": raw.encrypted ? "none" : "6 4",
+            "marker-end": `url(#${markerId})`, opacity
+          }));
+
+          const midX = (x1 + x2) / 2;
+          const labelText = state.wireView && raw.encrypted ? `[ENCRYPTED] ${raw.code}` : `${raw.code} • ${raw.msgName}`;
+          const pillW = Math.min(280, Math.max(120, labelText.length * 6.5 + 18));
+          g.appendChild(make("rect", {
+            x: midX - pillW / 2, y: y - 19, width: pillW, height: 18, rx: 4,
+            fill: "#090d13", stroke: isActive ? color : "#243245", "stroke-width": "1", opacity
+          }));
+          g.appendChild(make("text", {
+            x: midX, y: y - 7, "text-anchor": "middle", fill: isActive ? "#ffffff" : color,
+            "font-family": "JetBrains Mono, monospace", "font-size": "9.4", "font-weight": isActive ? "700" : "500", opacity
+          }, labelText.length > 36 ? labelText.slice(0, 35) + "…" : labelText));
+
+          // Animated travelling packet dot on active row
+          if (isActive) {
+            const dot = make("circle", { r: 4.5, cy: y, fill: "#ffffff", stroke: color, "stroke-width": 2 });
+            const anim = make("animate", {
+              attributeName: "cx", from: x1 + pad, to: x2 - pad, dur: "1.45s", repeatCount: "indefinite"
+            });
+            dot.appendChild(anim);
+            g.appendChild(dot);
+          }
+        }
+
+        // Step index badge on left
+        g.appendChild(make("text", {
+          x: 24, y: y + 4, fill: isActive ? color : "#5d7087",
+          "font-family": "JetBrains Mono, monospace", "font-size": "10", "font-weight": "700"
+        }, `0${idx + 1}`));
+
+        svg.appendChild(g);
+      });
+    }
+
+    // =========================================================================
+    // Render Inspector & Hex Dump
+    // =========================================================================
+    function renderInspector() {
+      const info = getActiveStepObj();
+      const { sc, packet } = info;
+      const actorFrom = sc.actors[info.from].name;
+      const actorTo = sc.actors[info.to].name;
+
+      // Telemetry
+      el.teleCipher.textContent = sc.cipher;
+      el.teleSocket.textContent = sc.socket;
+      el.teleSocket.className = "tele-value " + (sc.id === "agent-risk" ? "danger" : "ok");
+      el.teleVisibility.textContent = state.wireView ? "Wire / Ciphertext Only" : sc.visibility;
+      const isDanger = info.risk === "danger";
+      el.teleRisk.textContent = isDanger ? "CRITICAL • HIJACK" : info.risk === "warn" ? "ELEVATED • EXPOSED" : "LOW • VERIFIED";
+      el.teleRisk.className = "tele-value " + (isDanger ? "danger" : info.risk === "warn" ? "warn" : "ok");
+
+      // Caption & badges
+      el.seqModeBadge.textContent = state.attackMode ? "ATTACK SIMULATION" : sc.id === "agent-risk" ? "AGENT HIJACK DEMO" : sc.id === "proxyjump" ? "E2E TUNNEL" : "NORMAL HANDSHAKE";
+      el.seqModeBadge.className = "panel-badge " + (isDanger || sc.id === "agent-risk" ? "danger" : sc.id === "proxyjump" ? "ok" : "cyan");
+      el.captionTitle.textContent = info.title;
+      el.captionDirection.textContent = info.from === info.to ? `LOCAL ON ${actorFrom.toUpperCase()}` : `${actorFrom.toUpperCase()} → ${actorTo.toUpperCase()}`;
+      el.captionBody.textContent = info.body;
+
+      el.msgCodeBadge.textContent = info.code;
+      el.metaMsgName.textContent = info.msgName;
+      el.metaLenState.textContent = `${packet.bytes.length} bytes • ${info.state}`;
+      el.stepCounter.textContent = `Step ${state.stepIndex + 1} / ${sc.steps.length}`;
+      el.btnPrev.disabled = state.stepIndex === 0;
+      el.btnNext.disabled = state.stepIndex === sc.steps.length - 1;
+
+      // Fields
+      const safeFieldIdx = Math.min(state.selectedField, packet.fields.length - 1);
+      state.selectedField = Math.max(0, safeFieldIdx);
+      const activeField = packet.fields[state.selectedField];
+      el.fieldCountLabel.textContent = `${packet.fields.length} field${packet.fields.length === 1 ? "" : "s"}`;
+
+      el.fieldsList.innerHTML = "";
+      packet.fields.forEach((f, idx) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "field-btn" + (idx === state.selectedField ? " active" : "") + (f.danger ? " danger" : "");
+        btn.innerHTML = `
+          <span class="field-name">${f.name}</span>
+          <span class="field-range">${f.start}..${f.end - 1} (${f.end - f.start}B)</span>
+          <span class="field-desc">${f.desc}</span>
+        `;
+        btn.addEventListener("click", () => {
+          state.selectedField = idx;
+          renderInspector();
+        });
+        el.fieldsList.appendChild(btn);
+      });
+
+      // Hex Dump (respects Bastion Wire View)
+      const displayBytes = (state.wireView && info.encrypted)
+        ? scrambleForWire(packet.bytes, state.stepIndex + 1)
+        : packet.bytes;
+      el.hexModeTag.textContent = (state.wireView && info.encrypted) ? "OPAQUE CIPHERTEXT" : "DECODED BYTES";
+      el.hexDump.innerHTML = "";
+
+      for (let off = 0; off < displayBytes.length; off += 8) {
+        const line = document.createElement("div");
+        line.className = "hex-line";
+
+        const offSpan = document.createElement("span");
+        offSpan.className = "hex-off";
+        offSpan.textContent = off.toString(16).padStart(4, "0");
+        line.appendChild(offSpan);
+
+        const bytesWrap = document.createElement("span");
+        bytesWrap.className = "hex-bytes";
+        const asciiWrap = document.createElement("span");
+        asciiWrap.className = "hex-ascii";
+
+        for (let i = 0; i < 8; i++) {
+          const idx = off + i;
+          if (idx >= displayBytes.length) {
+            const pad = document.createElement("span");
+            pad.textContent = "  ";
+            bytesWrap.appendChild(pad);
+            continue;
+          }
+          const b = displayBytes[idx];
+          const inHl = activeField && idx >= activeField.start && idx < activeField.end;
+          const bEl = document.createElement("span");
+          bEl.className = "hex-b" + (inHl ? (activeField.danger ? " hl-danger" : " hl") : "");
+          bEl.textContent = b.toString(16).padStart(2, "0");
+          bEl.title = `Byte ${idx} (0x${idx.toString(16)})`;
+          bEl.addEventListener("click", () => {
+            const fIdx = packet.fields.findIndex(ff => idx >= ff.start && idx < ff.end);
+            if (fIdx !== -1) {
+              state.selectedField = fIdx;
+              renderInspector();
+            }
+          });
+          bytesWrap.appendChild(bEl);
+
+          const aEl = document.createElement("span");
+          aEl.className = "hex-a" + (inHl ? " hl" : "");
+          aEl.textContent = (b >= 32 && b <= 126) ? String.fromCharCode(b) : ".";
+          asciiWrap.appendChild(aEl);
+        }
+
+        line.appendChild(bytesWrap);
+        line.appendChild(asciiWrap);
+        el.hexDump.appendChild(line);
+      }
+
+      // Security callout
+      el.securityCallout.className = "security-callout " + (isDanger ? "danger" : "ok");
+      el.securityCallout.querySelector("strong").textContent = isDanger ? "Critical Security Risk" : "Protocol Guarantee";
+      el.securityText.textContent = info.security;
+      el.packetDigest.textContent = "Click to hash active frame bytes via Web Crypto API.";
+    }
+
+    function renderAll() {
+      // Tab highlights
+      document.querySelectorAll(".scenario-tab").forEach(btn => {
+        const id = btn.dataset.scenario;
+        const active = id === state.scenarioId;
+        btn.setAttribute("aria-selected", String(active));
+        btn.className = "scenario-tab" + (active ? " active" + (id === "agent-risk" ? " risk" : id === "proxyjump" ? " safe" : "") : "");
+      });
+
+      el.btnThreatToggle.setAttribute("aria-pressed", String(state.attackMode));
+      el.btnThreatToggle.classList.toggle("toggle-active", state.attackMode);
+      el.btnThreatToggle.textContent = state.attackMode ? "⚠ Attack Active (ON)" : "⚠ Simulate Attack";
+
+      el.btnWireView.setAttribute("aria-pressed", String(state.wireView));
+      el.btnWireView.classList.toggle("toggle-safe", state.wireView);
+      el.btnWireView.textContent = state.wireView ? "👁 Wire View (ON)" : "👁 Bastion Wire View";
+
+      el.btnPlay.textContent = state.playing ? "⏸ Pause" : "▶ Play";
+
+      renderSequenceSvg();
+      renderInspector();
+    }
+
+    function stopPlay() {
+      state.playing = false;
+      clearInterval(state.playTimer);
+      state.playTimer = null;
+      el.btnPlay.textContent = "▶ Play";
+    }
+
+    function startPlay() {
+      stopPlay();
+      state.playing = true;
+      el.btnPlay.textContent = "⏸ Pause";
+      const interval = parseInt(el.speedSelect.value, 10) || 1800;
+      state.playTimer = setInterval(() => {
+        const max = SCENARIOS[state.scenarioId].steps.length - 1;
+        if (state.stepIndex < max) {
+          state.stepIndex++;
+          state.selectedField = 0;
+          renderAll();
+        } else {
+          stopPlay();
+        }
+      }, interval);
+    }
+
+    // Event Bindings
+    document.querySelectorAll(".scenario-tab").forEach(btn => {
+      btn.addEventListener("click", () => {
+        stopPlay();
+        state.scenarioId = btn.dataset.scenario;
+        state.stepIndex = 0;
+        state.selectedField = 0;
+        renderAll();
+      });
+    });
+
+    el.btnPrev.addEventListener("click", () => {
+      stopPlay();
+      if (state.stepIndex > 0) {
+        state.stepIndex--;
+        state.selectedField = 0;
+        renderAll();
+      }
+    });
+
+    el.btnNext.addEventListener("click", () => {
+      stopPlay();
+      const max = SCENARIOS[state.scenarioId].steps.length - 1;
+      if (state.stepIndex < max) {
+        state.stepIndex++;
+        state.selectedField = 0;
+        renderAll();
+      }
+    });
+
+    el.btnReset.addEventListener("click", () => {
+      stopPlay();
+      state.stepIndex = 0;
+      state.selectedField = 0;
+      renderAll();
+    });
+
+    el.btnPlay.addEventListener("click", () => {
+      if (state.playing) {
+        stopPlay();
+      } else {
+        const max = SCENARIOS[state.scenarioId].steps.length - 1;
+        if (state.stepIndex >= max) state.stepIndex = 0;
+        renderAll();
+        startPlay();
+      }
+    });
+
+    el.speedSelect.addEventListener("change", () => {
+      if (state.playing) startPlay();
+    });
+
+    el.btnThreatToggle.addEventListener("click", () => {
+      state.attackMode = !state.attackMode;
+      if (state.attackMode && state.scenarioId === "kex") {
+        state.stepIndex = 3; // Jump straight to KEX_ECDH_REPLY MitM
+      } else if (state.attackMode && state.scenarioId === "agent-risk") {
+        state.stepIndex = 3; // Jump straight to AGENTC_SIGN_REQUEST
+      }
+      renderAll();
+      showToast(state.attackMode ? "Attack simulation enabled" : "Attack simulation off");
+    });
+
+    el.btnWireView.addEventListener("click", () => {
+      state.wireView = !state.wireView;
+      renderAll();
+    });
+
+    el.btnHashPacket.addEventListener("click", async () => {
+      const { packet } = getActiveStepObj();
+      try {
+        const hashBuf = await crypto.subtle.digest("SHA-256", packet.bytes);
+        const hex = bytesToHex(new Uint8Array(hashBuf));
+        el.packetDigest.textContent = `sha256:${hex.slice(0, 32)}…`;
+        showToast("Computed real SHA-256 packet digest");
+      } catch {
+        el.packetDigest.textContent = `bytes:${packet.bytes.length} (Web Crypto unavailable)`;
+      }
+    });
+
+    // =========================================================================
+    // Lab 1: Live Curve25519 Ephemeral Key Exchange
+    // =========================================================================
+    async function runCurve25519Lab() {
+      const privA = new Uint8Array(32);
+      const privB = new Uint8Array(32);
+      crypto.getRandomValues(privA);
+      crypto.getRandomValues(privB);
+
+      const pubA = x25519(privA, BASE_U);
+      const pubB = x25519(privB, BASE_U);
+      const sharedAB = x25519(privA, pubB);
+      const sharedBA = x25519(privB, pubA);
+      const match = bytesToHex(sharedAB) === bytesToHex(sharedBA);
+
+      document.getElementById("kexClientPub").textContent = bytesToHex(pubA);
+      document.getElementById("kexServerPub").textContent = bytesToHex(pubB);
+      document.getElementById("kexShared").textContent = match ? bytesToHex(sharedAB) : "MISMATCH!";
+      const badge = document.getElementById("kexMatchBadge");
+      badge.textContent = match ? "K MATCH ✓" : "ERROR";
+      badge.className = "panel-badge " + (match ? "ok" : "danger");
+
+      const hashInput = concatBytes(pubA, pubB, sharedAB);
+      const digest = await crypto.subtle.digest("SHA-256", hashInput);
+      document.getElementById("kexHash").textContent = "SHA256:" + bytesToB64NoPad(new Uint8Array(digest));
+    }
+
+    document.getElementById("btnGenKex").addEventListener("click", () => {
+      runCurve25519Lab();
+      showToast("Generated fresh Curve25519 ephemeral KEX");
+    });
+
+    // =========================================================================
+    // Lab 2: ~/.ssh/config Risk Linter
+    // =========================================================================
+    const CONFIG_PRESETS = {
+      unsafe: `Host *\n  ForwardAgent yes\n  StrictHostKeyChecking no\n\nHost prod-db\n  HostName 10.20.4.12\n  User admin`,
+      proxyjump: `Host *\n  ForwardAgent no\n  IdentitiesOnly yes\n\nHost bastion\n  HostName jump.example.net\n  User jump\n\nHost prod-db\n  HostName 10.20.4.12\n  User admin\n  ProxyJump bastion`,
+      hardened: `Host *\n  ForwardAgent no\n  IdentitiesOnly yes\n  StrictHostKeyChecking yes\n  KexAlgorithms curve25519-sha256\n  HashKnownHosts yes\n\nHost prod-*\n  ProxyJump bastion.internal\n  CertificateFile ~/.ssh/id_ed25519-cert.pub`
+    };
+
+    const sshConfigInput = document.getElementById("sshConfigInput");
+    const lintResults = document.getElementById("lintResults");
+    const lintScoreBadge = document.getElementById("lintScoreBadge");
+
+    function lintSshConfig() {
+      const text = sshConfigInput.value || "";
+      const findings = [];
+      let score = 100;
+
+      if (/forwardagent\s+yes/i.test(text)) {
+        score -= 45;
+        findings.push({
+          cls: "crit",
+          msg: "CRITICAL: ForwardAgent yes exposes $SSH_AUTH_SOCK on every hop. Replace with ForwardAgent no + ProxyJump."
+        });
+      }
+      if (/stricthostkeychecking\s+no/i.test(text)) {
+        score -= 35;
+        findings.push({
+          cls: "crit",
+          msg: "CRITICAL: StrictHostKeyChecking no disables known_hosts pinning and permits silent MitM attacks."
+        });
+      }
+      if (!/proxyjump/i.test(text) && /10\.|prod|internal/i.test(text)) {
+        score -= 10;
+        findings.push({
+          cls: "warn",
+          msg: "WARN: Internal host block has no ProxyJump directive configured."
+        });
+      }
+      if (!/identitiesonly\s+yes/i.test(text)) {
+        score -= 10;
+        findings.push({
+          cls: "warn",
+          msg: "WARN: Missing IdentitiesOnly yes — ssh may offer extra keys to untrusted servers."
+        });
+      }
+      if (score === 100 && text.trim().length > 0) {
+        findings.push({
+          cls: "pass",
+          msg: "PASS: Zero agent-forwarding or host-key verification risks detected."
+        });
+      }
+
+      score = Math.max(0, score);
+      lintScoreBadge.textContent = `${score}/100`;
+      lintScoreBadge.className = "panel-badge " + (score >= 85 ? "ok" : score >= 55 ? "cyan" : "danger");
+
+      lintResults.innerHTML = "";
+      findings.forEach(f => {
+        const div = document.createElement("div");
+        div.className = "lint-item " + f.cls;
+        div.textContent = f.msg;
+        lintResults.appendChild(div);
+      });
+    }
+
+    sshConfigInput.value = CONFIG_PRESETS.unsafe;
+    document.querySelectorAll("[data-config]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        sshConfigInput.value = CONFIG_PRESETS[btn.dataset.config];
+        lintSshConfig();
+      });
+    });
+    document.getElementById("btnLintConfig").addEventListener("click", lintSshConfig);
+    document.getElementById("btnFixConfig").addEventListener("click", () => {
+      sshConfigInput.value = CONFIG_PRESETS.proxyjump;
+      lintSshConfig();
+      showToast("Generated safe ProxyJump configuration");
+    });
+
+    // =========================================================================
+    // Lab 3: Host-Key Pinning SHA-256 Verifier
+    // =========================================================================
+    const SAMPLE_KEYS = {
+      valid: "AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
+      mitm: "AAAAC3NzaC1lZDI1NTE5AAAAILBadM1tmKey9999XyzFakeHostKeyBlobHere12345678"
+    };
+
+    const pinnedFpInput = document.getElementById("pinnedFpInput");
+    const presentedKeyInput = document.getElementById("presentedKeyInput");
+    const computedFpOut = document.getElementById("computedFpOut");
+    const pinStatusBadge = document.getElementById("pinStatusBadge");
+
+    async function computeOpenSshFp(b64) {
+      const raw = b64ToBytes(b64);
+      const digest = await crypto.subtle.digest("SHA-256", raw);
+      return "SHA256:" + bytesToB64NoPad(new Uint8Array(digest));
+    }
+
+    async function verifyHostPin() {
+      try {
+        const fp = await computeOpenSshFp(presentedKeyInput.value.trim());
+        const expected = pinnedFpInput.value.trim();
+        computedFpOut.textContent = fp;
+        const ok = fp === expected;
+        computedFpOut.className = "kv-val " + (ok ? "mint" : "danger");
+        pinStatusBadge.textContent = ok ? "PIN MATCH ✓" : "MISMATCH ⚠";
+        pinStatusBadge.className = "panel-badge " + (ok ? "ok" : "danger");
+      } catch {
+        computedFpOut.textContent = "Invalid Base64 key blob";
+        computedFpOut.className = "kv-val danger";
+        pinStatusBadge.textContent = "PARSE ERR";
+        pinStatusBadge.className = "panel-badge danger";
+      }
+    }
+
+    document.querySelectorAll("[data-hostkey]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        presentedKeyInput.value = SAMPLE_KEYS[btn.dataset.hostkey];
+        verifyHostPin();
+      });
+    });
+    document.getElementById("btnVerifyPin").addEventListener("click", verifyHostPin);
+
+    // Solana Copy
+    document.getElementById("btnCopySol").addEventListener("click", async () => {
+      const addr = document.getElementById("solAddress").textContent.trim();
+      try {
+        await navigator.clipboard.writeText(addr);
+        showToast("Solana tip address copied");
+      } catch {
+        showToast("Select and copy Solana address manually");
+      }
+    });
+
+    // Keyboard shortcuts for fast inspection
+    document.addEventListener("keydown", e => {
+      if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName)) return;
+      if (e.key === "ArrowRight") el.btnNext.click();
+      else if (e.key === "ArrowLeft") el.btnPrev.click();
+      else if (e.key === " ") {
+        e.preventDefault();
+        el.btnPlay.click();
+      }
+    });
+
+    // Initialize everything live on load
+    renderAll();
+    runCurve25519Lab();
+    lintSshConfig();
+    (async () => {
+      presentedKeyInput.value = SAMPLE_KEYS.valid;
+      pinnedFpInput.value = await computeOpenSshFp(SAMPLE_KEYS.valid);
+      verifyHostPin();
+    })();
+  })();
+  </script>
+</body>
+</html>
